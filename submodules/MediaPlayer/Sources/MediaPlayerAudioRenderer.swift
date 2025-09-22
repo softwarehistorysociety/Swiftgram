@@ -4,6 +4,98 @@ import CoreMedia
 import AVFoundation
 import TelegramCore
 import TelegramAudio
+import UIKit
+
+public final class MusicPlayerIconView: UIView {
+    private let iconImageView: UIImageView = {
+        let imageView = UIImageView()
+        imageView.image = UIImage(systemName: "music.note")
+        imageView.tintColor = .white
+        imageView.contentMode = .scaleAspectFit
+        return imageView
+    }()
+    
+    private let volumeBarsView: UIStackView = {
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.spacing = 3
+        stack.distribution = .fillEqually
+        return stack
+    }()
+    
+    private var volumeBars: [UIView] = []
+    private let audioLevelPipe = ValuePipe<Float>()
+    
+    public var audioLevel: Signal<Float, NoError> {
+        return audioLevelPipe.signal()
+    }
+    
+    public init() {
+        super.init(frame: .zero)
+        setupView()
+        setupVolumeBars()
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    private func setupView() {
+        backgroundColor = .systemBlue
+        layer.cornerRadius = 12
+        layer.masksToBounds = true
+        
+        addSubview(iconImageView)
+        addSubview(volumeBarsView)
+        
+        iconImageView.translatesAutoresizingMaskIntoConstraints = false
+        volumeBarsView.translatesAutoresizingMaskIntoConstraints = false
+        
+        NSLayoutConstraint.activate([
+            iconImageView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            iconImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconImageView.widthAnchor.constraint(equalToConstant: 28),
+            iconImageView.heightAnchor.constraint(equalToConstant: 28),
+            
+            volumeBarsView.leadingAnchor.constraint(equalTo: iconImageView.trailingAnchor, constant: 12),
+            volumeBarsView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            volumeBarsView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            volumeBarsView.heightAnchor.constraint(equalToConstant: 28)
+        ])
+    }
+    
+    private func setupVolumeBars() {
+        for _ in 0..<5 {
+            let bar = UIView()
+            bar.backgroundColor = .white
+            bar.layer.cornerRadius = 2
+            volumeBars.append(bar)
+            volumeBarsView.addArrangedSubview(bar)
+        }
+    }
+    
+    public func updateAudioLevel(_ level: Float) {
+        audioLevelPipe.putNext(level)
+        
+        let barCount = Int(level * Float(volumeBars.count))
+        
+        UIView.animate(withDuration: 0.1) {
+            for (index, bar) in self.volumeBars.enumerated() {
+                bar.alpha = index < barCount ? 1.0 : 0.3
+                bar.transform = index < barCount ? 
+                    CGAffineTransform(scaleX: 1.0, y: 1.8) : 
+                    CGAffineTransform.identity
+            }
+        }
+    }
+    
+    public func setPlaying(_ isPlaying: Bool) {
+        UIView.animate(withDuration: 0.3) {
+            self.iconImageView.alpha = isPlaying ? 1.0 : 0.6
+            self.backgroundColor = isPlaying ? .systemBlue : .systemGray
+        }
+    }
+}
 
 private enum AudioPlayerRendererState {
     case paused
@@ -27,13 +119,16 @@ private final class AudioPlayerRendererBufferContext {
     var overflowDataMaxChannelSampleIndex: Int64 = 0
     var renderTimestampTick: Int64 = 0
     
-    init(timebase: CMTimebase, buffer: RingByteBuffer, lowWaterSize: Int, notifyLowWater: @escaping () -> Void, updatedRate: @escaping () -> Void, updatedLevel: @escaping (Float) -> Void) {
+    weak var musicIconView: MusicPlayerIconView?
+    
+    init(timebase: CMTimebase, buffer: RingByteBuffer, lowWaterSize: Int, notifyLowWater: @escaping () -> Void, updatedRate: @escaping () -> Void, updatedLevel: @escaping (Float) -> Void, musicIconView: MusicPlayerIconView?) {
         self.timebase = timebase
         self.buffer = buffer
         self.lowWaterSize = lowWaterSize
         self.notifyLowWater = notifyLowWater
         self.updatedRate = updatedRate
         self.updatedLevel = updatedLevel
+        self.musicIconView = musicIconView
     }
 }
 
@@ -144,13 +239,10 @@ private func rendererInputProc(refCon: UnsafeMutableRawPointer, ioActionFlags: U
                                     
                                     if context.audioLevelPeakCount >= 1200 {
                                         let level = Float(context.audioLevelPeak) / (4000.0)
-                                        /*let timestamp = CFAbsoluteTimeGetCurrent()
-                                        if !context.audioLevelPeakUpdate.isZero {
-                                            let delta = timestamp - context.audioLevelPeakUpdate
-                                            print("level = \(level), delta = \(delta)")
-                                        }
-                                        context.audioLevelPeakUpdate = timestamp*/
                                         context.updatedLevel(level)
+                                        DispatchQueue.main.async {
+                                            context.musicIconView?.updateAudioLevel(level)
+                                        }
                                         context.audioLevelPeak = 0
                                         context.audioLevelPeakCount = 0
                                     }
@@ -254,7 +346,9 @@ private final class AudioPlayerRendererContext {
         }
     }
     
-    init(controlTimebase: CMTimebase, audioSession: MediaPlayerAudioSessionControl, forAudioVideoMessage: Bool, playAndRecord: Bool, useVoiceProcessingMode: Bool, soundMuted: Bool, ambient: Bool, mixWithOthers: Bool, forceAudioToSpeaker: Bool, baseRate: Double, audioLevelPipe: ValuePipe<Float>, updatedRate: @escaping () -> Void, audioPaused: @escaping () -> Void) {
+    weak var musicIconView: MusicPlayerIconView?
+    
+    init(controlTimebase: CMTimebase, audioSession: MediaPlayerAudioSessionControl, forAudioVideoMessage: Bool, playAndRecord: Bool, useVoiceProcessingMode: Bool, soundMuted: Bool, ambient: Bool, mixWithOthers: Bool, forceAudioToSpeaker: Bool, baseRate: Double, audioLevelPipe: ValuePipe<Float>, updatedRate: @escaping () -> Void, audioPaused: @escaping () -> Void, musicIconView: MusicPlayerIconView?) {
         assert(audioPlayerRendererQueue.isCurrent())
         
         self.audioSession = audioSession
@@ -262,6 +356,7 @@ private final class AudioPlayerRendererContext {
         self.forceAudioToSpeaker = forceAudioToSpeaker
         self.baseRate = baseRate
         self.audioLevelPipe = audioLevelPipe
+        self.musicIconView = musicIconView
         
         self.controlTimebase = controlTimebase
         self.updatedRate = updatedRate
@@ -286,7 +381,10 @@ private final class AudioPlayerRendererContext {
             updatedRate()
         }, updatedLevel: { level in
             audioLevelPipe.putNext(level)
-        }))
+            DispatchQueue.main.async {
+                musicIconView?.updateAudioLevel(level)
+            }
+        }, musicIconView: musicIconView))
         self.bufferContextId = registerPlayerRendererBufferContext(self.bufferContext)
         
         notifyLowWater = { [weak self] in
@@ -330,6 +428,12 @@ private final class AudioPlayerRendererContext {
     
     fileprivate func setRate(_ rate: Double) {
         assert(audioPlayerRendererQueue.isCurrent())
+        
+        let isPlaying = !rate.isZero
+        
+        DispatchQueue.main.async {
+            self.musicIconView?.setPlaying(isPlaying)
+        }
         
         if !rate.isZero && self.paused {
             self.start()
@@ -781,203 +885,4 @@ private final class AudioPlayerRendererContext {
                                 strongSelf.checkBuffer()
                                 break
                             case .skipFrame:
-                                strongSelf.checkBuffer()
-                                break
-                            case .noFrames, .finished:
-                                strongSelf.requestingFramesContext = nil
-                        }
-                    }
-                }
-            } else {
-                self.bufferContext.with { context in
-                    context.notifiedLowWater = false
-                }
-            }
-            
-            break
-        }
-    }
-    
-    private func enqueueSamples(_ data: Data, sampleIndex: Int64) {
-        assert(audioPlayerRendererQueue.isCurrent())
-        
-        self.bufferContext.with { context in
-            let bytesToCopy = min(context.buffer.size - context.buffer.availableBytes, data.count)
-            data.withUnsafeBytes { buffer -> Void in
-                guard let bytes = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
-                    return
-                }
-                let _ = context.buffer.enqueue(UnsafeRawPointer(bytes), count: bytesToCopy)
-                context.bufferMaxChannelSampleIndex = sampleIndex + Int64(data.count / (2 * 2))
-            }
-        }
-    }
-    
-    fileprivate func beginRequestingFrames(queue: DispatchQueue, takeFrame: @escaping () -> MediaTrackFrameResult) {
-        assert(audioPlayerRendererQueue.isCurrent())
-        
-        if let _ = self.requestingFramesContext {
-            return
-        }
-        
-        self.requestingFramesContext = RequestingFramesContext(queue: queue, takeFrame: takeFrame)
-        
-        self.checkBuffer()
-    }
-    
-    func endRequestingFrames() {
-        assert(audioPlayerRendererQueue.isCurrent())
-        
-        self.requestingFramesContext = nil
-    }
-}
-
-private func audioRendererNativeStreamDescription() -> AudioStreamBasicDescription {
-    var canonicalBasicStreamDescription = AudioStreamBasicDescription()
-    canonicalBasicStreamDescription.mSampleRate = 44100.00
-    canonicalBasicStreamDescription.mFormatID = kAudioFormatLinearPCM
-    canonicalBasicStreamDescription.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked
-    canonicalBasicStreamDescription.mFramesPerPacket = 1
-    canonicalBasicStreamDescription.mChannelsPerFrame = 2
-    canonicalBasicStreamDescription.mBytesPerFrame = 2 * 2
-    canonicalBasicStreamDescription.mBitsPerChannel = 8 * 2
-    canonicalBasicStreamDescription.mBytesPerPacket = 2 * 2
-    return canonicalBasicStreamDescription
-}
-
-public final class MediaPlayerAudioSessionCustomControl {
-    public let activate: () -> Void
-    public let deactivate: () -> Void
-    
-    public init(activate: @escaping () -> Void, deactivate: @escaping () -> Void) {
-        self.activate = activate
-        self.deactivate = deactivate
-    }
-}
-
-public enum MediaPlayerAudioSessionControl {
-    case manager(ManagedAudioSession)
-    case custom((MediaPlayerAudioSessionCustomControl) -> Disposable)
-}
-
-public final class MediaPlayerAudioRenderer {
-    private var contextRef: Unmanaged<AudioPlayerRendererContext>?
-    
-    private let audioClock: CMClock
-    public let audioTimebase: CMTimebase
-    
-    public init(audioSession: MediaPlayerAudioSessionControl, forAudioVideoMessage: Bool = false, playAndRecord: Bool, useVoiceProcessingMode: Bool = false, soundMuted: Bool, ambient: Bool, mixWithOthers: Bool, forceAudioToSpeaker: Bool, baseRate: Double, audioLevelPipe: ValuePipe<Float>, updatedRate: @escaping () -> Void, audioPaused: @escaping () -> Void) {
-        var audioClock: CMClock?
-        CMAudioClockCreate(allocator: nil, clockOut: &audioClock)
-        if audioClock == nil {
-            audioClock = CMClockGetHostTimeClock()
-        }
-        self.audioClock = audioClock!
-        
-        var audioTimebase: CMTimebase?
-        CMTimebaseCreateWithSourceClock(allocator: nil, sourceClock: audioClock!, timebaseOut: &audioTimebase)
-        self.audioTimebase = audioTimebase!
-        
-        audioPlayerRendererQueue.async {
-            let context = AudioPlayerRendererContext(controlTimebase: audioTimebase!, audioSession: audioSession, forAudioVideoMessage: forAudioVideoMessage, playAndRecord: playAndRecord, useVoiceProcessingMode: useVoiceProcessingMode, soundMuted: soundMuted, ambient: ambient, mixWithOthers: mixWithOthers, forceAudioToSpeaker: forceAudioToSpeaker, baseRate: baseRate, audioLevelPipe: audioLevelPipe, updatedRate: updatedRate, audioPaused: audioPaused)
-            self.contextRef = Unmanaged.passRetained(context)
-        }
-    }
-    
-    deinit {
-        let contextRef = self.contextRef
-        audioPlayerRendererQueue.async {
-            contextRef?.release()
-        }
-    }
-    
-    public func start() {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.start()
-            }
-        }
-    }
-    
-    public func stop() {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.stop()
-            }
-        }
-    }
-    
-    public func setSoundMuted(soundMuted: Bool) {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.setSoundMuted(soundMuted: soundMuted)
-            }
-        }
-    }
-    
-    public func reconfigureAudio(ambient: Bool) {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.reconfigureAudio(ambient: ambient)
-            }
-        }
-    }
-    
-    public func setRate(_ rate: Double) {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.setRate(rate)
-            }
-        }
-    }
-    
-    public func setBaseRate(_ baseRate: Double) {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.setBaseRate(baseRate)
-            }
-        }
-    }
-    
-    public func setVolume(_ volume: Double) {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.setVolume(volume)
-            }
-        }
-    }
-    
-    public func beginRequestingFrames(queue: DispatchQueue, takeFrame: @escaping () -> MediaTrackFrameResult) {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.beginRequestingFrames(queue: queue, takeFrame: takeFrame)
-            }
-        }
-    }
-    
-    public func flushBuffers(at timestamp: CMTime, completion: @escaping () -> Void) {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.flushBuffers(at: timestamp, completion: completion)
-            }
-        }
-    }
-    
-    public func setForceAudioToSpeaker(_ value: Bool) {
-        audioPlayerRendererQueue.async {
-            if let contextRef = self.contextRef {
-                let context = contextRef.takeUnretainedValue()
-                context.forceAudioToSpeaker = value
-            }
-        }
-    }
-}
+                                strongSelf
